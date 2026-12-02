@@ -6,6 +6,7 @@ import threading
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from math import isfinite
+from pathlib import Path
 from readerwriterlock import rwlock
 
 import HAL_startup_shutdown
@@ -209,13 +210,14 @@ def BLL_CheckTemperatureSnapshot(snapshot, previous_states):
 
 # 每 0.1 秒（10Hz）把各启用信号的「最新值 + 采集时间」写一行到 csv。
 # UI 按下「开始存储」调用 BLL_CSV_Start，每次新建一个「年-月-日-时-分-秒.csv」；
-# 按下「停止存储」调用 BLL_CSV_Stop 关闭文件。文件名位于程序当前工作目录。
+# 按下「停止存储」调用 BLL_CSV_Stop 关闭文件。文件统一存到项目目录下的 csv_data 文件夹。
 
 _CSV_THREAD = None              # CSV 存储线程句柄
 _CSV_STOP_EVENT = threading.Event()  # 存储线程的停止通知
 _CSV_FILE = None                # 当前打开的 csv 文件句柄
 _CSV_WRITER = None              # csv 写入器
 _CSV_INTERVAL = 0.1             # 存储周期（秒），10Hz
+_CSV_DIR = Path(__file__).parent / "csv_data"  # 所有 csv 统一存到项目目录下的 csv_data 文件夹
 
 
 def _BLL_CSV_CollectSignals():
@@ -267,9 +269,9 @@ def _BLL_CSV_Store_Thread():
 
 
 def BLL_CSV_Start():
-    """开始 CSV 存储：新建「年-月-日-时-分-秒.csv」并启动存储线程。
+    """开始 CSV 存储：在 csv_data 文件夹新建「年-月-日-时-分-秒.csv」并启动存储线程。
 
-    成功返回文件名；已有存储在进行中时抛出 RuntimeError。
+    成功返回文件的完整路径；已有存储在进行中时抛出 RuntimeError。
     """
     global _CSV_THREAD, _CSV_FILE, _CSV_WRITER
     if _CSV_THREAD is not None and _CSV_THREAD.is_alive():
@@ -280,8 +282,10 @@ def BLL_CSV_Start():
         raise RuntimeError("没有可存储的信号，请先初始化设备并启用信号")
 
     filename = datetime.now().strftime("%Y-%m-%d-%H-%M-%S") + ".csv"
+    _CSV_DIR.mkdir(parents=True, exist_ok=True)  # 文件夹不存在时自动创建
+    filepath = _CSV_DIR / filename
     # newline="" 避免 Windows 下出现多余空行；utf-8-sig 让 Excel 打开中文不乱码。
-    _CSV_FILE = open(filename, "w", newline="", encoding="utf-8-sig")
+    _CSV_FILE = open(filepath, "w", newline="", encoding="utf-8-sig")
     _CSV_WRITER = csv.writer(_CSV_FILE)
     _CSV_WRITER.writerow(_BLL_CSV_Header(signals))
 
@@ -292,7 +296,7 @@ def BLL_CSV_Start():
         daemon=True,
     )
     _CSV_THREAD.start()
-    return filename
+    return str(filepath)        #返回csv文件的路径
 
 
 def BLL_CSV_Stop():
