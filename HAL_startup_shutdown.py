@@ -3,11 +3,13 @@
 import threading
 import HAL_ut3200_serial
 import HAL_udp_receive
-
+import HAL_pre203_rtsp
 # 各设备的线程记录保留到对应停止函数完成清理。
 thread_ut3200 = None
 thread_dog = None
-stop_event = threading.Event()          # 旧 BLL 命令行和调试流程等待的系统事件
+thread_IRCam = None
+stop_event = threading.Event()
+IRCam_stop_event = threading.Event()
 ut3200_stop_event = threading.Event()   # UT3200 采集线程的停止通知
 dog_stop_event = threading.Event()      # Dog 接收线程的停止通知
 ser = None                       # UT3200 的 serial.Serial 串口句柄；None 表示当前未持有
@@ -21,7 +23,7 @@ def HAL_HasResources():
     """检查是否还有设备句柄或待清理的线程记录。"""
     return any(
         resource is not None
-        for resource in (sock, ser, thread_dog, thread_ut3200)
+        for resource in (sock, ser, thread_dog, thread_ut3200,thread_IRCam)
     )
 
 def HAL_Dog_Start(snapshot,data_write_callback):
@@ -89,6 +91,27 @@ def HAL_UT3200_Start(snapshot,data_write_callback):
             start_error.add_note(f"UT3200 清理失败：{cleanup_error}")
         raise
 
+def HAL_IRCam_Start(frame_callback):
+    global thread_IRCam
+    if thread_IRCam is not None:
+        raise RuntimeError("请先停止上一次热像仪采集")
+    IRCam_stop_event.clear()
+    cap = HAL_pre203_rtsp.HAL_IRCam_Open()
+    try:
+        if not cap.isOpened():
+            raise RuntimeError("热像仪 RTSP 打开失败")
+        thread_IRCam = threading.Thread(
+            target = HAL_pre203_rtsp.HAL_IRCam_ReceiveThread,
+            args =(cap, IRCam_stop_event, frame_callback),
+            name = "IRCam_collect",
+            daemon=True,
+        )
+        thread_IRCam.start()
+    except Exception:
+        thread_IRCam = None
+        cap.release()
+        raise
+
 def HAL_Shutdown(thread,stop_event,handle):
     """
     通知指定的采集线程退出，等待结束后关闭电脑端的通信句柄。
@@ -114,6 +137,11 @@ def HAL_Dog_Stop():
     HAL_Shutdown(thread_dog, dog_stop_event, sock)
     thread_dog = None
     sock = None
+
+def HAL_IRCam_Stop():
+    global thread_IRCam
+    HAL_Shutdown(thread_IRCam, IRCam_stop_event, None)
+    thread_IRCam = None
 
 def HAL_RequestDeviceStops():
     ut3200_stop_event.set()

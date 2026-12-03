@@ -421,7 +421,6 @@ def BLL_All_InitSystem(json_path):
         print("[BLL] 系统初始化失败：%s" % error)
         return False
 
-
 # UI 先初始化 DataHub。启动时给 HAL 传入用于生成路由的快照及写入回调，
 # 采集线程收到一批数据后调用 BLL_DataWrite(updates, timestamp)。
 def BLL_StartDog():
@@ -429,19 +428,22 @@ def BLL_StartDog():
     HAL_startup_shutdown.HAL_Dog_Start(snapshot, BLL_DataWrite)
     BLL_Watchdog_Start()  # 设备成功打开后，启动数据超时清空
 
-
 def BLL_StartUT3200():
     snapshot = BLL_GetDevicesSnapshot()
     HAL_startup_shutdown.HAL_UT3200_Start(snapshot, BLL_DataWrite)
     BLL_Watchdog_Start()  # 设备成功打开后，启动数据超时清空
 
+def BLL_StarIRCam(frame_callback):
+    HAL_startup_shutdown.HAL_IRCam_Start(frame_callback)
 
 def BLL_StopDog():
     HAL_startup_shutdown.HAL_Dog_Stop()
 
-
 def BLL_StopUT3200():
     HAL_startup_shutdown.HAL_UT3200_Stop()
+
+def BLL_StopIRCam():
+    HAL_startup_shutdown.HAL_IRCam_Stop()
 
 def BLL_ShutDowmAll():
     HAL_startup_shutdown.HAL_RequestDeviceStops()
