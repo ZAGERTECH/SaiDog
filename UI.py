@@ -305,14 +305,26 @@ class UI_MainWindow(QMainWindow):
             time_row.addWidget(button)  # 把按钮放到刚才创建的横向布局中。
 
         layout.addWidget(QLabel("显示曲线", dialog))  # 下面接你已有的曲线复选框。
+        # 1. 创建滚动区。180 是曲线列表的最大高度，单位是像素。
+        curve_scroll = QScrollArea(dialog)
+        curve_scroll.setWidgetResizable(True)  # 列表宽度跟随弹窗调整。
+        curve_scroll.setMaximumHeight(300)     # 内容超出这个高度时，可以向下滚动。
+        # 2. 创建滚动区的内容页。所有复选框都放在这一页上。
+        curve_list = QWidget()
+        list_layout = QVBoxLayout(curve_list)
+        list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)  # 项目少时靠上排列。
+        # 3. 按现有信号创建复选框，继续用信号 ID 记录对应关系。
         checkboxes = {}
         for sid, line in self.curve_lines.items():
             # line.get_label() 取出建线时用的信号名称，例如“UT3200+ 通道2 温度”。
-            checkbox = QCheckBox(line.get_label(), dialog)
+            checkbox = QCheckBox(line.get_label(),curve_list )
             # 打开弹窗时，按曲线当前的可见状态打勾。上次隐藏的线，这次打开仍是空框。
             checkbox.setChecked(line.get_visible())
-            layout.addWidget(checkbox)  # 把这一项放进弹窗的纵向布局。
+            list_layout.addWidget(checkbox)  # 把这一项放进弹窗的纵向布局。
             checkboxes[sid] = checkbox  # 点“确定”时，通过同一个 ID 找回对应的线
+        # 4. 把整页交给滚动区，再把滚动区放到弹窗的“显示曲线”标题下方
+        curve_scroll.setWidget(curve_list)
+        layout.addWidget(curve_scroll)
 
         # 创建标准按钮区。竖线 | 表示同时需要「确定」和「取消」两种按钮。
         standard = QDialogButtonBox.StandardButton
