@@ -188,15 +188,39 @@ class UI_MainWindow(QMainWindow):
         #让整张图自动安排两个绘图区的位置，给图例留出空间。
         figure = Figure(layout="constrained")
         canvas = FigureCanvasQTAgg(figure)
+        canvas.setMinimumHeight(360)  # 给上下两张图和多行温度图例留出足够高度。
         self.canvas = canvas
         # 把画布放进「传感器详情」的布局。
         # 1 是伸缩因子，让画布使用面板里可伸缩的空间。
         sensor_layout.addWidget(canvas,1)
         # Figure 接收行数和列数，返回上下两个绘图区。
         # sharex=True 让两张图使用同一条时间轴。
-        ax_current,ax_temp = figure.subplots(2, 1)
+        current_panel, temp_panel = figure.subfigures(2, 1)  # 整张画布分成上下两块。
+        ax_current = current_panel.subplots()  # 上半块放电流坐标轴。
+        ax_temp = temp_panel.subplots()  # 下半块放温度坐标轴。
         # 保存下方绘图区，让 redraw_curves() 也能找到它。
         self.curve_axes = (ax_current, ax_temp)  # 保存上方电流图和下方温度图，供重画函数使用。
+        # 黑底用的 10 种亮色。每张图都从浅青开始分配。
+        curve_colors = [
+            "#55DDE0",  # 浅青
+            "#FFD166",  # 金黄
+            "#FF86A6",  # 粉红
+            "#86B8FF",  # 浅蓝
+            "#B2F078",  # 黄绿
+            "#C7A4FF",  # 浅紫
+            "#FFAA70",  # 浅橙
+            "#76F0BA",  # 薄荷绿
+            "#FF7777",  # 珊瑚红
+            "#F1F5F9",  # 银白
+        ]
+
+        color_count = len(curve_colors)
+        # 前 10 条用实线，接着 10 条用虚线，再接着 10 条用点划线。
+        curve_styles = ["-"] * color_count + ["--"] * color_count + ["-."] * color_count
+
+        for ax in self.curve_axes:
+            # 颜色列表重复三轮，和上面的 30 个线型一一对应。
+            ax.set_prop_cycle(color=curve_colors * 3, linestyle=curve_styles)
         # 以id来保存需要画线的数据
         self.curve_lines = {}
         for device in snapshot["devices"]:
@@ -233,15 +257,17 @@ class UI_MainWindow(QMainWindow):
         ax_current.set(xlabel="Time(s)",ylabel="Current(A)")
         ax_temp.set(xlabel="Time(s)", ylabel="Winding(°C)")
         # 每次循环取一个绘图区及其图例列数。上图两列，下图四列。
-        for ax, columns in ((ax_current, 2), (ax_temp, 2)):
+        # 每个区域只显示自己那张图的图例。
+        for panel, ax in ((current_panel, ax_current), (temp_panel, ax_temp)):
             if ax.lines:
-                # 即使还没有采样点，图例也能读取线的颜色和 label。
-                # 把图例左下角对齐到绘图区左上角。
-                ax.legend(
-                    loc="lower left",
-                    bbox_to_anchor=(0, 1),
-                    ncols=columns,
-                    prop={"family": "Microsoft YaHei", "size": 8},  # 微软雅黑，8 磅。
+                panel.legend(
+                    loc="outside upper left",  # 在区域顶部留一行或多行，图例靠左。
+                    ncols=5,  # 每行最多x项
+                    columnspacing=1.0,  # 缩小列与列之间的空白。
+                    handlelength=1.0,  # 缩短每个条目前面的色线。
+                    handletextpad=0.6,  # 缩小色线与通道名称之间的空白。
+                    borderpad=0.5,  # 缩小图例四周的内边距。
+                    prop={"family": "Microsoft YaHei", "size": 8},
                     frameon=False,
                     borderaxespad=0,
                 )
@@ -317,7 +343,7 @@ class UI_MainWindow(QMainWindow):
         checkboxes = {}
         for sid, line in self.curve_lines.items():
             # line.get_label() 取出建线时用的信号名称，例如“UT3200+ 通道2 温度”。
-            checkbox = QCheckBox(line.get_label(),curve_list )
+            checkbox = QCheckBox(line.get_label())
             # 打开弹窗时，按曲线当前的可见状态打勾。上次隐藏的线，这次打开仍是空框。
             checkbox.setChecked(line.get_visible())
             list_layout.addWidget(checkbox)  # 把这一项放进弹窗的纵向布局。
@@ -734,7 +760,22 @@ def main():
             background-color: #000000;
             color: #eeeeee;
         }
+        /* 所有组框使用固定的灰色边线，在黑色背景上清晰可见。 */
+        QGroupBox {
+            border: 1px solid #888888;
+            border-radius: 6px;
+            margin-top: 0.7em;  /* 在顶部给组框标题留出空间。 */
+        }
 
+        /* 组框标题放在左上角，用黑色背景盖住标题背后的边线。 */
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            left: 10px;
+            padding: 0 4px;
+            background-color: #000000;
+            color: #eeeeee;
+        }
         /* 用灰色边框区分黑底上的按钮和周围区域 */
         QPushButton {
             border: 1px solid #666666;
