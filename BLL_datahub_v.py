@@ -5,7 +5,8 @@ import json
 import threading
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
-
+from math import isfinite
+from pathlib import Path
 from readerwriterlock import rwlock
 
 import HAL_startup_shutdown
@@ -61,7 +62,7 @@ _RWLOCK_DEVICE = rwlock.RWLockWrite()
 
 
 # ============================================================
-# 三、JSON 相关：加载配置 / 初始化 / 取快照
+# 三、JSON 相关：加载配置 / 初始化 / 取快照/
 # ============================================================
 
 def BLL_JSON_LoadDevices(json_path):
@@ -146,7 +147,7 @@ def BLL_GetDevicesSnapshot():
 
 
 # ============================================================
-# 四、数据写入：HAL 采集值由此传入
+# 四、数据写入：HAL 采集值由此传入/ 判断温度是否超出上下限
 # ============================================================
 
 def BLL_DataWrite(updates, timestamp):
@@ -169,6 +170,40 @@ def BLL_DataWrite(updates, timestamp):
             signal.value = value
             signal.ts = timestamp
 
+def BLL_CheckTemperatureSnapshot(snapshot, previous_states):
+    states = previous_states.copy()
+    messages = []
+    for device in snapshot["devices"]:
+        for signal in device["signals"]:
+            if signal["enabled"] is False or signal["unit"] != "°C":
+                continue
+            signal_id = signal["id"]
+            try:
+                value = float(signal["value"])
+            except (TypeError, ValueError, OverflowError):
+                states.pop(signal_id, None)  # 空读数或无法转换，清除本通道的当前报警。
+                continue
+            if not isfinite(value):
+                states.pop(signal_id, None)  # NaN 或无穷大同样按无效读数处理。
+                continue
+
+            low, high = signal["min"], signal["max"]
+            if low is not None and value < low:
+                state,limit = "超出下限",low
+            elif high is not None and value > high:
+                state,limit= "超出上限",high
+            else:
+                states.pop(signal_id,None)
+                continue
+
+            if previous_states.get(signal_id) != state :
+                messages.append(
+                    f'{signal["ts"]}  温度报警 · {signal["name"]} '
+                    f'{value:g} °C，{state} {limit:g} °C'
+                )
+            states[signal_id] = state
+    return  states, messages
+
 
 # ============================================================
 # 五、CSV 存储（10Hz）
@@ -176,13 +211,14 @@ def BLL_DataWrite(updates, timestamp):
 
 # 每 0.1 秒（10Hz）把各启用信号的「最新值 + 采集时间」写一行到 csv。
 # UI 按下「开始存储」调用 BLL_CSV_Start，每次新建一个「年-月-日-时-分-秒.csv」；
-# 按下「停止存储」调用 BLL_CSV_Stop 关闭文件。文件名位于程序当前工作目录。
+# 按下「停止存储」调用 BLL_CSV_Stop 关闭文件。文件统一存到项目目录下的 csv_data 文件夹。
 
 _CSV_THREAD = None              # CSV 存储线程句柄
 _CSV_STOP_EVENT = threading.Event()  # 存储线程的停止通知
 _CSV_FILE = None                # 当前打开的 csv 文件句柄
 _CSV_WRITER = None              # csv 写入器
 _CSV_INTERVAL = 0.1             # 存储周期（秒），10Hz
+_CSV_DIR = Path(__file__).parent / "csv_data"  # 所有 csv 统一存到项目目录下的 csv_data 文件夹
 
 
 def _BLL_CSV_CollectSignals():
@@ -221,7 +257,6 @@ def _BLL_CSV_CollectRow(signals):
             row.append(signal.ts)
     return row
 
-
 def _BLL_CSV_Store_Thread():
     """每 0.1 秒读取一次信号并写入 csv，收到停止通知后退出并关闭文件。"""
     try:
@@ -235,9 +270,9 @@ def _BLL_CSV_Store_Thread():
 
 
 def BLL_CSV_Start():
-    """开始 CSV 存储：新建「年-月-日-时-分-秒.csv」并启动存储线程。
+    """开始 CSV 存储：在 csv_data 文件夹新建「年-月-日-时-分-秒.csv」并启动存储线程。
 
-    成功返回文件名；已有存储在进行中时抛出 RuntimeError。
+    成功返回文件的完整路径；已有存储在进行中时抛出 RuntimeError。
     """
     global _CSV_THREAD, _CSV_FILE, _CSV_WRITER
     if _CSV_THREAD is not None and _CSV_THREAD.is_alive():
@@ -248,8 +283,10 @@ def BLL_CSV_Start():
         raise RuntimeError("没有可存储的信号，请先初始化设备并启用信号")
 
     filename = datetime.now().strftime("%Y-%m-%d-%H-%M-%S") + ".csv"
+    _CSV_DIR.mkdir(parents=True, exist_ok=True)  # 文件夹不存在时自动创建
+    filepath = _CSV_DIR / filename
     # newline="" 避免 Windows 下出现多余空行；utf-8-sig 让 Excel 打开中文不乱码。
-    _CSV_FILE = open(filename, "w", newline="", encoding="utf-8-sig")
+    _CSV_FILE = open(filepath, "w", newline="", encoding="utf-8-sig")
     _CSV_WRITER = csv.writer(_CSV_FILE)
     _CSV_WRITER.writerow(_BLL_CSV_Header(signals))
 
@@ -260,7 +297,7 @@ def BLL_CSV_Start():
         daemon=True,
     )
     _CSV_THREAD.start()
-    return filename
+    return str(filepath)        #返回csv文件的路径
 
 
 def BLL_CSV_Stop():
@@ -275,7 +312,70 @@ def BLL_CSV_Stop():
 
 
 # ============================================================
-# 六、调试打印
+# 六、数据超时清空（看门狗，5 秒循环）
+# ============================================================
+
+# 设备打开后启动：每 5 秒检查一次，把超过阈值仍未更新的信号 value 清空为 None，
+# 让界面能及时反映「设备停采 / 失联」的状态。判断依据是信号的时间戳 ts。
+
+_WATCHDOG_THREAD = None              # 看门狗线程句柄
+_WATCHDOG_STOP_EVENT = threading.Event()  # 看门狗线程的停止通知
+_WATCHDOG_INTERVAL = 5.0             # 循环周期（秒）：每 5 秒检查一次
+_WATCHDOG_TIMEOUT = 5.0              # 超时阈值（秒）：超过这个时间没更新就清空
+
+
+def _BLL_ParseTs(ts):
+    """把 ts 字符串解析成 datetime；空串或格式不对返回 None。"""
+    if not ts:
+        return None
+    try:
+        return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S.%f")
+    except ValueError:
+        return None
+
+
+def _BLL_Watchdog_Thread():
+    """每 5 秒检查一次，把超过阈值仍未更新的信号 value 清空为 None。"""
+    while not _WATCHDOG_STOP_EVENT.wait(_WATCHDOG_INTERVAL):
+        now = datetime.now()
+        with _RWLOCK_DEVICE.gen_wlock():
+            for device in _DEVICES:
+                for signal in device.signals:
+                    if signal.value is None:
+                        continue
+                    last = _BLL_ParseTs(signal.ts)
+                    if last is None:
+                        continue
+                    if (now - last).total_seconds() > _WATCHDOG_TIMEOUT:
+                        signal.value = None
+                        signal.ts = ""
+
+
+def BLL_Watchdog_Start():
+    """启动数据超时清空线程；已在运行则忽略（不重复启动）。"""
+    global _WATCHDOG_THREAD
+    if _WATCHDOG_THREAD is not None and _WATCHDOG_THREAD.is_alive():
+        return
+    _WATCHDOG_STOP_EVENT.clear()
+    _WATCHDOG_THREAD = threading.Thread(
+        target=_BLL_Watchdog_Thread,
+        name="bll_watchdog",
+        daemon=True,
+    )
+    _WATCHDOG_THREAD.start()
+
+
+def BLL_Watchdog_Stop():
+    """停止数据超时清空线程并等待其退出。"""
+    global _WATCHDOG_THREAD
+    _WATCHDOG_STOP_EVENT.set()
+    if _WATCHDOG_THREAD is not None and _WATCHDOG_THREAD.is_alive():
+        _WATCHDOG_THREAD.join(timeout=3)
+    _WATCHDOG_THREAD = None
+
+
+# ============================================================
+# 七、调试打印
 # ============================================================
 
 def BLL_Debug_PrintDevices_Thread():
@@ -290,7 +390,7 @@ def BLL_Debug_PrintDevices_Thread():
 
 
 # ============================================================
-# 七、线程编排（初始化 / 启动 / 停止）
+# 八、线程编排（初始化 / 启动 / 停止）
 # ============================================================
 
 # BLL 初始化 DataHub 并调用各设备的启停接口。
@@ -322,25 +422,51 @@ def BLL_All_InitSystem(json_path):
         print("[BLL] 系统初始化失败：%s" % error)
         return False
 
-
 # UI 先初始化 DataHub。启动时给 HAL 传入用于生成路由的快照及写入回调，
 # 采集线程收到一批数据后调用 BLL_DataWrite(updates, timestamp)。
 def BLL_StartDog():
     snapshot = BLL_GetDevicesSnapshot()
     HAL_startup_shutdown.HAL_Dog_Start(snapshot, BLL_DataWrite)
-
+    BLL_Watchdog_Start()  # 设备成功打开后，启动数据超时清空
 
 def BLL_StartUT3200():
     snapshot = BLL_GetDevicesSnapshot()
     HAL_startup_shutdown.HAL_UT3200_Start(snapshot, BLL_DataWrite)
+    BLL_Watchdog_Start()  # 设备成功打开后，启动数据超时清空
 
+def BLL_StarIRCam(frame_callback):
+    HAL_startup_shutdown.HAL_IRCam_Start(frame_callback)
 
 def BLL_StopDog():
     HAL_startup_shutdown.HAL_Dog_Stop()
 
-
 def BLL_StopUT3200():
     HAL_startup_shutdown.HAL_UT3200_Stop()
+
+def BLL_StopIRCam():
+    HAL_startup_shutdown.HAL_IRCam_Stop()
+
+def BLL_ShutDowmAll():
+    HAL_startup_shutdown.HAL_RequestDeviceStops()
+    _CSV_STOP_EVENT.set()
+    _WATCHDOG_STOP_EVENT.set()
+
+    errors = []
+    for name, stop in (
+            ("UDP", BLL_StopDog),
+            ("UT3200", BLL_StopUT3200),
+            ("CSV", BLL_CSV_Stop),
+            ("看门狗", BLL_Watchdog_Stop),
+            ("IRCam", BLL_StopIRCam),
+    ):
+        try:
+            # 执行已有的停止流程，等待线程并关闭资源。
+            stop()
+        except Exception as error:
+            errors.append(f'{name}: {error}')
+
+    if errors:
+        raise RecursionError("\n".join(errors))
 
 
 def BLL_RoboDogDetect(json_path):
