@@ -10,7 +10,7 @@ SaiDog 是用于试验数据监控的桌面程序。通过 [UI.py](UI.py) 启动
 
 ## 安装与启动
 
-已验证环境为 **Windows 64 位、Python 3.13.5**。在项目根目录打开 PowerShell，确认第一条命令显示 Python 3.13 后再创建虚拟环境。
+验证环境为 **Windows 64 位、Python 3.13.5**。在项目根目录打开 PowerShell，确认第一条命令显示 Python 3.13 后再创建虚拟环境。
 
 ```powershell
 python --version
@@ -98,6 +98,9 @@ try {
 | `min`、`max` | 温度报警的下限和上限。 |
 
 机器狗报文位置与配置中的 `signals` 顺序一致。即使停用某字段，也要在报文中保留对应位置。CAN 设备是预留配置。
+
+### json可视化工具
+https://github.com/ZAGERTECH/SaiDog/issues/10
 
 ## 模块与独立调试
 
