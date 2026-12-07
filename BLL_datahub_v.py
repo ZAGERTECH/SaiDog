@@ -177,15 +177,16 @@ def BLL_CheckTemperatureSnapshot(snapshot, previous_states):
         for signal in device["signals"]:
             if signal["enabled"] is False or signal["unit"] != "°C":
                 continue
-
+            signal_id = signal["id"]
             try:
                 value = float(signal["value"])
             except (TypeError, ValueError, OverflowError):
+                states.pop(signal_id, None)  # 空读数或无法转换，清除本通道的当前报警。
                 continue
             if not isfinite(value):
+                states.pop(signal_id, None)  # NaN 或无穷大同样按无效读数处理。
                 continue
 
-            signal_id = signal["id"]
             low, high = signal["min"], signal["max"]
             if low is not None and value < low:
                 state,limit = "超出下限",low
@@ -456,6 +457,7 @@ def BLL_ShutDowmAll():
             ("UT3200", BLL_StopUT3200),
             ("CSV", BLL_CSV_Stop),
             ("看门狗", BLL_Watchdog_Stop),
+            ("IRCam", BLL_StopIRCam),
     ):
         try:
             # 执行已有的停止流程，等待线程并关闭资源。

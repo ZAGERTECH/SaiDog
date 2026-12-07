@@ -14,6 +14,7 @@ PRE203 实时画面 + 温度显示（纯 RTSP 方案，最终推荐版）
 """
 import time
 import cv2
+from HAL_error_queue import report_device_error
 
 # ---- 设备参数 ----
 DEVICE_IP = "192.168.1.64"
@@ -34,14 +35,26 @@ def HAL_IRCam_Open():
     )
 
 def HAL_IRCam_ReceiveThread(cap, stop_event, frame_callback):
+    disconnect_reported = False
     try:
         while not stop_event.is_set():
             ok, frame = cap.read()
+
+            if stop_event.is_set():
+                break  # 手动停止时直接退出。
+
             if ok:
+                disconnect_reported = False
                 if not stop_event.is_set():
                     frame_callback(frame)
                 continue
 
+            if not disconnect_reported:
+                report_device_error(
+                    "IRCam",
+                    RuntimeError("热像仪视频断流，正在尝试重连"),
+                )
+                disconnect_reported = True
             cap.release()
             # 接入 HAL 时可用 stop_event.wait(1)，这样收到停止通知就能提前结束等待。
             cap = None
@@ -49,9 +62,15 @@ def HAL_IRCam_ReceiveThread(cap, stop_event, frame_callback):
                 break
             cap = HAL_IRCam_Open()
         # 回到循环开头，下一轮用新建的 cap 读帧。
+    except Exception as error:
+        report_device_error("IRCam", error)  # 交给 UI 的异常队列。
     finally:
+        stop_event.set()  # 标记本次采集已退出。
         if cap is not None:
-            cap.release()
+            try:
+                cap.release()  # 释放当前的视频连接。
+            except Exception as error:
+                report_device_error("IRCam", error)
 
 
 def main():

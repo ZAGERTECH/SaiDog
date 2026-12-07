@@ -93,8 +93,19 @@ def HAL_UT3200_Start(snapshot,data_write_callback):
 
 def HAL_IRCam_Start(frame_callback):
     global thread_IRCam
+    # 上一轮可能因停止超时，留下了线程对象。
     if thread_IRCam is not None:
-        raise RuntimeError("请先停止上一次热像仪采集")
+        # is_alive() 检查旧线程此刻是否仍在运行。
+        if thread_IRCam.is_alive():
+            # 停止事件已设置，说明它正在退出或释放资源。
+            if IRCam_stop_event.is_set():
+                raise RuntimeError("上一轮热像仪采集正在停止，请稍后重试")
+
+            # 旧线程仍在正常运行，挡住重复启动。
+            raise RuntimeError("热像仪已在采集，请先结束采集")
+
+        # 确认旧线程已经退出，清掉引用，继续下方的启动流程。
+        thread_IRCam = None
     IRCam_stop_event.clear()
     cap = HAL_pre203_rtsp.HAL_IRCam_Open()
     try:
@@ -146,6 +157,7 @@ def HAL_IRCam_Stop():
 def HAL_RequestDeviceStops():
     ut3200_stop_event.set()
     dog_stop_event.set()
+    IRCam_stop_event.set()
 
 
 

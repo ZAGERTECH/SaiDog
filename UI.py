@@ -83,7 +83,6 @@ class UI_MainWindow(QMainWindow):
 
         main_layout.addWidget(self.status())
         self.setCentralWidget(central)
-
         self.button_thread = None
         # 启停结果和热像帧都通过 Qt 排队连接交给主线程。
         self.button_result_signal.connect(
@@ -388,6 +387,7 @@ class UI_MainWindow(QMainWindow):
         self.redraw_curves()
         for message in alarm_messages:
             self.status_log.appendPlainText(message)
+
         for message in take_device_errors():
             # 按「日期 时间 设备名 详情」拆分采集异常，详情保留原文。
             date, time, device, detail = message.split(maxsplit=3)
@@ -395,6 +395,8 @@ class UI_MainWindow(QMainWindow):
                 message = f"{date} {time}  机器狗 {detail}"
             self.status_log.appendPlainText(message)
 
+            if device == "IRCam":
+                continue
             button = {
                 "UT3200": self.ut3200_button,
                 "UDP": self.udp_button,
