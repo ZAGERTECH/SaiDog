@@ -466,7 +466,7 @@ def BLL_ShutDowmAll():
             errors.append(f'{name}: {error}')
 
     if errors:
-        raise  RecursionError("\n".join(errors))
+        raise RuntimeError("\n".join(errors))
 
 
 def BLL_RoboDogDetect(json_path):
