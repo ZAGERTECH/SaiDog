@@ -190,7 +190,7 @@ def BLL_CheckTemperatureSnapshot(snapshot, previous_states):
             if low is not None and value < low:
                 state,limit = "超出下限",low
             elif high is not None and value > high:
-                state,limit= "超出上线",high
+                state,limit= "超出上限",high
             else:
                 states.pop(signal_id,None)
                 continue
