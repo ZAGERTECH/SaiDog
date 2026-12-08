@@ -110,7 +110,8 @@ def HAL_IRCam_Start(frame_callback):
     cap = HAL_pre203_rtsp.HAL_IRCam_Open()
     try:
         if not cap.isOpened():
-            raise RuntimeError("热像仪 RTSP 打开失败")
+            # cap.release()
+            raise RuntimeError("热像仪 RTSP 打开失败，请等待30秒后重试")
         thread_IRCam = threading.Thread(
             target = HAL_pre203_rtsp.HAL_IRCam_ReceiveThread,
             args =(cap, IRCam_stop_event, frame_callback),
@@ -118,7 +119,8 @@ def HAL_IRCam_Start(frame_callback):
             daemon=True,
         )
         thread_IRCam.start()
-    except Exception:
+    except Exception as error:
+        print(f"捕获异常：{error}")
         thread_IRCam = None
         cap.release()
         raise

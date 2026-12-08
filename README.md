@@ -1,6 +1,6 @@
 # 四足机器狗能量测试管理平台
 
-SaiDog 是用于试验数据监控的桌面程序。通过 [UI.py](UI.py) 启动「机器狗监控台」，可独立启停机器狗 UDP 接收、UT3200 串口测温、IRCam 热成像和 CSV 存储。
+SaiDog 是用于试验数据监控的桌面程序。通过 [UI.py](UI_main.py) 启动「机器狗监控台」，可独立启停机器狗 UDP 接收、UT3200 串口测温、IRCam 热成像和 CSV 存储。
 
 | 数据来源 | 实时读数 | 曲线 | CSV |
 | --- | --- | --- | --- |
@@ -108,7 +108,7 @@ https://github.com/ZAGERTECH/SaiDog/issues/10
 
 | 文件 | 职责 |
 | --- | --- |
-| [UI.py](UI.py) | 主程序入口、读数与曲线、热成像视频、设备操作与状态提示 |
+| [UI.py](UI_main.py) | 主程序入口、读数与曲线、热成像视频、设备操作与状态提示 |
 | [BLL_datahub_v.py](BLL_datahub_v.py) | 加载信号配置、维护最新读数、生成快照、检查温度报警、管理超时清空和 CSV |
 | [HAL_startup_shutdown.py](HAL_startup_shutdown.py) | 管理设备线程、停止事件与硬件句柄 |
 | [HAL_udp_receive.py](HAL_udp_receive.py) | 接收机器狗 UDP 报文并按字段位置映射信号 |

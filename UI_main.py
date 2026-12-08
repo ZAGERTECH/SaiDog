@@ -65,7 +65,7 @@ class UI_MainWindow(QMainWindow):
         """按顶部按钮栏、中部卡片区、底部详情区的顺序组装窗口。"""
         super().__init__()
         self.setWindowTitle("机器狗监控台")
-        icon_path = Path(__file__).with_name("robotdog.ico")  # 从 UI.py 同目录找图片
+        icon_path = Path(__file__).with_name("robotdog.ico")  # 从 UI_main.py 同目录找图片
         self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(900, 600)
 
