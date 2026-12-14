@@ -148,7 +148,7 @@ class UI_MainWindow(QMainWindow):
         self.json_button = QPushButton("配置文件")
         self.json_button.clicked.connect(self.open_config_editor)
 
-        self.reset_button = QPushButton("重置窗口")
+        self.reset_button = QPushButton("重新启动窗口")
         self.reset_button.clicked.connect(self.reset_window)
 
         self.bind_button_click(
