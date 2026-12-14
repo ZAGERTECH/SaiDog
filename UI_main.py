@@ -73,7 +73,8 @@ class UI_MainWindow(QMainWindow):
     # 后台启停结果交给 UI 主线程。
     # 参数依次为按钮、设备名、勾选状态、下一次操作的文字和异常。
     button_result_signal = Signal(object, str, bool, str, object)
-
+    # 重置任务执行完成后，将设备快照、失败步骤、异常信息交给主线程。
+    reset_result_signal = Signal(object,str,object)
     # 热像仪通过此信号将 OpenCV 图像帧交给界面。
     ircam_frame_ready = Signal(object)
 
@@ -89,23 +90,19 @@ class UI_MainWindow(QMainWindow):
 
         # 按信号名称保存读数标签，配置应保证名称全局唯一。
         self.values_labels = {}
-        self.temperature_alarm_states = {}
-        central = QWidget()
-        main_layout = QVBoxLayout(central)
-        #添加按钮行
-        main_layout.addLayout(self._build_button_row())
-        #添加实时监控卡片的滚动区
-        main_layout.addWidget(self._build_card_scroll(snapshot))
-        #添加传感器详情和热成像视频
-        main_layout.addLayout(self._build_detail_panels(snapshot), 1)
 
-        main_layout.addWidget(self.status())
-        self.setCentralWidget(central)
+        self._build_window_content(snapshot)
+
         self.button_thread = None
         self.config_editor_process = None  # 主窗口刚打开时，尚未启动编辑器。
         # 启停结果和热像帧都通过 Qt 排队连接交给主线程。
         self.button_result_signal.connect(
             self.update_button_after_operation,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        # 后台重置任务完成后，将执行结果交给 UI 主线程处理。
+        self.reset_result_signal.connect(
+            self._on_reset_finished,
             Qt.ConnectionType.QueuedConnection,
         )
         self.ircam_frame_ready.connect(
@@ -119,6 +116,21 @@ class UI_MainWindow(QMainWindow):
         self.refresh_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.refresh_timer.start(100)
 
+    def _build_window_content(self, snapshot):
+        """根据设备快照创建窗口内容，供首次启动和窗口重置使用。"""
+        self.temperature_alarm_states = {}
+        central = QWidget()
+        main_layout = QVBoxLayout(central)
+        # 添加按钮行
+        main_layout.addLayout(self._build_button_row())
+        # 添加实时监控卡片的滚动区
+        main_layout.addWidget(self._build_card_scroll(snapshot))
+        # 添加传感器详情和热成像视频
+        # 伸缩因子 1 表示该区域优先使用窗口剩余的垂直空间。
+        main_layout.addLayout(self._build_detail_panels(snapshot), 1)
+        # 添加状态栏
+        main_layout.addWidget(self.status())
+        self.setCentralWidget(central)
 
     def _build_button_row(self):
         """创建顶部按钮栏，并为各按钮绑定对应的 BLL 启停函数。"""
@@ -137,6 +149,7 @@ class UI_MainWindow(QMainWindow):
         self.json_button.clicked.connect(self.open_config_editor)
 
         self.reset_button = QPushButton("重置窗口")
+        self.reset_button.clicked.connect(self.reset_window)
 
         self.bind_button_click(
             self.csv_button,
@@ -185,6 +198,100 @@ class UI_MainWindow(QMainWindow):
             # 文件找不到或 Windows 无法启动时，在监控台显示原因。
             QMessageBox.warning(self, "配置编辑器启动失败", str(error))
 
+    @Slot()
+    def reset_window(self):
+        """检查窗口重置条件，确认配置编辑器已经关闭。"""
+        # 判断配置编辑器进程是否仍在运行。
+        if self.config_editor_is_open():
+            # 提醒操作人员保存配置文件并关闭编辑器。
+            QMessageBox.information(
+                self,
+                "重置窗口",
+                "请先保存配置文件并关闭配置编辑器，再点击重置窗口。"
+            )
+            # 结束本次操作，避免继续执行后面的重置流程。
+            return
+        # 记录定时器原来的运行状态，供线程启动失败时恢复。
+        was_active = self.refresh_timer.isActive()
+        # 暂停数据刷新，避免 BLL 初始化期间读取设备快照。
+        self.refresh_timer.stop()
+        try:
+            # 启动上一小切片创建的后台重置线程。
+            self._start_reset_thread()
+        except RuntimeError as error:
+            # 如果线程没有启动成功，恢复定时器原来的状态。
+            if was_active:
+                self.refresh_timer.start()
+            QMessageBox.warning(self, "重置线程启动失败", str(error))
+            return
+        # 禁用当前界面中的所有按钮，避免重复点击和其他操作。
+        for button in self.centralWidget().findChildren(QPushButton):
+            button.setEnabled(False)
+        # 当前只表示任务已经启动。
+        self.status_log.appendPlainText("正在重置窗口，请稍候……")
+
+    def _start_reset_thread(self):
+        reset_thread = Thread(
+            target = self._reset_operation,
+            name = "ui_reset",
+            daemon = True,
+        )
+        reset_thread.start()
+        self.button_thread = reset_thread
+
+    def _reset_operation(self):
+        """在后台停止所有采集任务，重新初始化 BLL 并获取设备快照。"""
+        # 记录当前执行步骤，发生异常时用于定位失败原因。
+        step = "停止设备采集及数据存储"
+        try:
+            # 第一步：停止机器狗、UT3200、IRCam、CSV 和看门狗。
+            BLL_ShutDowmAll()
+            # 第二步：重新读取配置文件并初始化 DataHub。
+            step = "加载配置文件"
+            BLL_JSON_InitDevices(str(CONFIG_PATH))
+            # 第三步：获取重新初始化后的设备快照。
+            step = "获取设备快照"
+            snapshot = BLL_GetDevicesSnapshot()
+            # 任意步骤发生异常，将失败步骤和异常对象发送给 UI 主线程。
+        except Exception as error:
+            self.reset_result_signal.emit(None, step, error)
+            # 中止本次重置，避免继续发送成功信号。
+            return
+        #全部执行成功，将新的设备快照发送给 UI 主线程。
+        self.reset_result_signal.emit(snapshot,"", None)
+
+    @Slot(object,str,object)
+    def _on_reset_finished(self,snapshot,step,error):
+        """在 UI 主线程接收重置结果，成功后重建窗口内容。"""
+        if error is None:
+            # 暂时保留旧界面的配置按钮、重置按钮及状态栏。
+            old = self.json_button, self.reset_button, self.status_log
+            try:
+                self._build_window_content(snapshot)
+            except  Exception as exc:
+                # 界面构建失败时，保留原界面的重试入口。
+                self.json_button, self.reset_button, self.status_log = old
+                # 记录界面创建阶段发生的异常。
+                step, error = "重建窗口", exc
+        # 后台任务或界面重建过程中发生异常。
+        if error is not None:
+            # 允许操作人员修改配置文件和重新执行重置。
+            self.json_button.setEnabled(True)
+            self.reset_button.setEnabled(True)
+            # 将失败步骤及具体原因显示在状态栏和弹窗中。
+            message = f"重置失败（{step}）：{error}"
+            self.status_log.appendPlainText(message)
+            QMessageBox.warning(self, "重置窗口失败", message)
+            # 保持数据刷新暂停，避免新旧配置不一致。
+            return
+
+        # 显示重置期间尚未处理的旧设备异常。
+        for message in take_device_errors():
+            self.status_log.appendPlainText(f"[重置前] {message}")
+        # 所有步骤执行成功，更新新界面的状态栏。
+        self.status_log.appendPlainText("窗口重置成功，请重新启动所需设备。")
+        # 恢复原来的 100 ms 刷新定时器。
+        self.refresh_timer.start()
 
     def _build_card_scroll(self, snapshot):
         """把实时监控卡片装进滚动区，统一设置滚动和尺寸。"""
@@ -227,8 +334,13 @@ class UI_MainWindow(QMainWindow):
         sensor_layout.addWidget(canvas,1)
         current_panel, temp_panel = figure.subfigures(2, 1)  # 整张画布分成上下两块。
         ax_current = current_panel.subplots()  # 上半块放电流坐标轴。
+        ax_voltage = ax_current.twinx()
+        # 创建第三个 Y 轴，与电流和电压共用时间轴。
+        ax_power = ax_current.twinx()
+        # 将功率坐标轴向右外移 55 个排版点，避免与电压轴重叠。
+        ax_power.spines["right"].set_position(("outward", 55))
         ax_temp = temp_panel.subplots()  # 下半块放温度坐标轴。
-        self.curve_axes = (ax_current, ax_temp)  # 保存上方电流图和下方温度图，供重画函数使用。
+        self.curve_axes = (ax_current, ax_voltage, ax_power,ax_temp)  # 保存上方电流，电压，功率和下方温度图，供重画函数使用。
         # 黑底用的 10 种亮色。每张图都从浅青开始分配。
         curve_colors = [
             "#55DDE0",  # 浅青
@@ -243,13 +355,18 @@ class UI_MainWindow(QMainWindow):
             "#F1F5F9",  # 银白
         ]
 
-        color_count = len(curve_colors)
-        # 前 10 条用实线，接着 10 条用虚线，再接着 10 条用点划线。
-        curve_styles = ["-"] * color_count + ["--"] * color_count + ["-."] * color_count
-
-        for ax in self.curve_axes:
-            # 颜色列表重复三轮，和上面的 30 个线型一一对应。
-            ax.set_prop_cycle(color=curve_colors * 3, linestyle=curve_styles)
+        # 为三个坐标轴分别分配颜色，保证电流与电压的颜色互不重复。
+        for ax, colors in (
+                (ax_current, curve_colors[:5]),  # 电流轴使用前 5 种颜色。
+                (ax_voltage, curve_colors[5:]),  # 电压轴使用剩余 5 种颜色。
+                (ax_temp, curve_colors),  # 温度轴使用全部 10 种颜色。
+        ):
+            # 获取当前坐标轴可使用的颜色数量。
+            color_count = len(colors)
+            # 同一组颜色依次搭配实线、虚线、点划线。
+            curve_styles = ["-"] * color_count + ["--"] * color_count + ["-."] * color_count
+            # 将颜色与线型一一对应，交给当前坐标轴自动分配。
+            ax.set_prop_cycle(color=colors * 3, linestyle=curve_styles)
         # 按信号 ID 保存曲线对象，供刷新和弹窗共用。
         self.curve_lines = {}
         for device in snapshot["devices"]:
@@ -257,16 +374,16 @@ class UI_MainWindow(QMainWindow):
                 # 沿用采集规则，只有明确设为 false 的信号才跳过。
                 if signal["enabled"] is False:
                     continue
-
                 if device["id"] == "dog" and signal["unit"] == "A":
                     ax = ax_current
-                    label = signal["name"]
+                elif device["id"] == "dog" and signal["unit"] == "V":
+                    ax = ax_voltage
                 # UT3200 的摄氏温度显示在下图，图例使用信号名称。
-                elif device["id"] == "ut3200" and signal["unit"] == "°C":
+                elif device["id"] in ("ut3200","dog") and signal["unit"] == "°C":
                     ax = ax_temp
-                    label = signal["name"]
                 else:
                     continue
+                label = signal["name"]
                 line = ax.plot([], [], label=label)[0]
                 self.curve_lines[signal["id"]] = line
 
@@ -281,10 +398,20 @@ class UI_MainWindow(QMainWindow):
         # 第一笔采样到来时，再确定共用时间轴的起点。
         self.curve_start = None
         ax_current.set(xlabel="Time(s)",ylabel="Current(A)")
-        ax_temp.set(xlabel="Time(s)", ylabel="Winding(°C)")
+        ax_voltage.set_ylabel("voltage(V)", color="#76F0BA")
+        # 设置电压坐标轴的刻度线及刻度数字颜色。
+        ax_voltage.tick_params(axis="y", colors="#76F0BA")
+        # 设置电压坐标轴右侧边框的颜色。
+        ax_voltage.spines["right"].set_color("#76F0BA")
+        # 设置功率坐标轴标题。
+        ax_power.set_ylabel("Power (W)", color="#FFEB3B")
+        ax_power.tick_params(axis="y", colors="#FFEB3B")
+        ax_temp.set(xlabel="Time(s)", ylabel="Temperature(°C)")
         # 每个区域只显示自己那张图的图例。
-        for panel, ax in ((current_panel, ax_current), (temp_panel, ax_temp)):
-            if ax.lines:
+        # 分别遍历上方电气数据区域和下方温度区域。
+        for panel in (current_panel, temp_panel):
+            # 当前区域内任意一个坐标轴存在曲线，就创建该区域的图例。
+            if any(axis.lines for axis in panel.axes):
                 panel.legend(
                     loc="outside upper left",  # 在区域顶部留一行或多行，图例靠左。
                     ncols=5,  # 图例列数上限。
@@ -458,11 +585,10 @@ class UI_MainWindow(QMainWindow):
         """在 UI 主线程中，把 HAL 发来的一帧 OpenCV 图像显示到视频面板。"""
 
         # 停止采集后丢弃 Qt 队列里尚未送达的帧。
-        if not self.IRCam_button.isChecked():
+        if not self.refresh_timer.isActive() or not self.IRCam_button.isChecked():
             return
 
         height, width = frame.shape[:2]
-
         image = QImage(
             frame.data,  # NumPy 数组的像素缓冲区
             width,  # QImage 的参数顺序是先宽、后高
@@ -470,14 +596,12 @@ class UI_MainWindow(QMainWindow):
             frame.strides[0],  # 从一行像素的起点到下一行起点的字节数
             QImage.Format.Format_BGR888,  # OpenCV 默认通道顺序为蓝、绿、红，各 8 位
         )
-
         # 把图像转成 QLabel 可以显示的 QPixmap，再缩放到视频面板当前的大小。
         pixmap = QPixmap.fromImage(image).scaled(
             self.ircam_label.contentsRect().size(),  # 标签内部可用于显示的区域
             Qt.AspectRatioMode.KeepAspectRatio,  # 保持原始宽高比，避免画面变形
             Qt.TransformationMode.SmoothTransformation,  # 缩放时平滑处理
         )
-
         self.ircam_label.setPixmap(pixmap)
 
     def update_monitor_cards(self, snapshot,page_layout=None,*, on_signal=None):
@@ -651,7 +775,8 @@ class UI_MainWindow(QMainWindow):
         for capture_button in (self.udp_button,
                                self.ut3200_button,
                                self.csv_button,
-                               self.IRCam_button
+                               self.IRCam_button,
+                               self.reset_button,
                                ):
             capture_button.setEnabled(False)
 
@@ -684,7 +809,8 @@ class UI_MainWindow(QMainWindow):
                 self.udp_button,
                 self.ut3200_button,
                 self.csv_button,
-                self.IRCam_button
+                self.IRCam_button,
+                self.reset_button,
                 ):
             capture_button.setEnabled(True)
 
@@ -726,56 +852,95 @@ class UI_MainWindow(QMainWindow):
         except RuntimeError as error:
             print(f"退出清理失败：{error}")
 
+# ── 全局界面样式 ──────────────────────────────────────
+
+def apply_app_style(app: QApplication) -> None:
+    """为整个 Qt 应用设置深色主题，保留原有控件布局。"""
+
+    app.setStyleSheet("""
+
+        /* ==================== 1. 全局背景 ==================== */
+        /* 设置整个应用程序的默认背景颜色和文字颜色 */
+        QWidget {
+            background-color: #0F1218;
+            color: #E8EDF5;
+        }
+        /* ==================== 2. 设备分组及功能面板 ==================== */
+
+        /* 四足机器狗、UT3200、传感器详情、热成像视频等外层组框 */
+        QGroupBox {
+            background-color: #161B23;
+            border: 1px solid #303946;
+            border-radius: 6px;
+            margin-top: 0.7em;
+        }
+        /* 保留原来的标题位置和留白，用面板底色遮住标题背后的边线 */
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            left: 10px;
+            padding: 0 4px;
+            background-color: #161B23;
+            color: #67D3FF;
+        }
+        /* ==================== 3. 实时数据卡片 ==================== */
+        /* 设备组内的信号卡片，沿用外层组框的边框宽度和圆角 */
+        QGroupBox > QGroupBox {
+            background-color: #1D2530;
+            border-color: #354253;
+        }
+
+        /* 卡片标题，显示 JSON 中配置的信号名称 */
+        QGroupBox > QGroupBox::title {
+            background-color: #1D2530;
+            color: #B7C5D8;
+        }
+
+        /* 正常读数使用亮白色，报警时由 update_monitor_cards() 单独标红 */
+        QGroupBox > QGroupBox > QLabel {
+            background-color: transparent;
+            color: #F5F8FF;
+        }
+
+        /* ==================== 4. 操作按钮 ==================== */
+
+        /* 按钮默认状态，保留原来的边框宽度、圆角和内边距 */
+        QPushButton {
+            background-color: #1B2531;
+            border: 1px solid #3B4A5C;
+            border-radius: 4px;
+            padding: 4px 10px;
+        }
+
+        /* 鼠标悬停时，提高按钮背景和边框的亮度 */
+        QPushButton:hover {
+            background-color: #243749;
+            border-color: #59C7FF;
+        }
+
+        /* 采集、存储按钮被选中，或者曲线时间档位被选中 */
+        QPushButton:checked {
+            background-color: #103B55;
+            color: #79DCFF;
+            border-color: #299ACD;
+        }
+
+        /* 设备启停或窗口重置期间，禁用按钮的文字变暗 */
+        QPushButton:disabled {
+            color: #728092;
+        }
+
+    """)
 
 # ── 程序入口 ────────────────────────────────────────────
 
 def main():
     """加载同目录的 JSON 配置，用初始快照创建窗口，再进入 Qt 事件循环。"""
     app = QApplication([])
-    # 曲线采用黑底浅色轴与图例。
+    # 设置 Matplotlib 曲线图的黑色背景及浅色坐标轴。
     mpl_style.use("dark_background")
-
-    # 设置 Qt 控件配色。QWidget 规则覆盖主窗口、卡片、标签和状态消息栏。
-    app.setStyleSheet("""
-        QWidget {
-            background-color: #000000;
-            color: #eeeeee;
-        }
-        /* 所有组框使用固定的灰色边线，在黑色背景上清晰可见。 */
-        QGroupBox {
-            border: 1px solid #888888;
-            border-radius: 6px;
-            margin-top: 0.7em;  /* 在顶部给组框标题留出空间。 */
-        }
-
-        /* 组框标题放在左上角，用黑色背景盖住标题背后的边线。 */
-        QGroupBox::title {
-            subcontrol-origin: margin;
-            subcontrol-position: top left;
-            left: 10px;
-            padding: 0 4px;
-            background-color: #000000;
-            color: #eeeeee;
-        }
-        /* 用灰色边框区分黑底上的按钮和周围区域 */
-        QPushButton {
-            border: 1px solid #666666;
-            border-radius: 4px;
-            padding: 4px 10px;
-        }
-
-        /* 鼠标悬停、采集已启动、按钮暂时禁用时，给出不同的视觉反馈 */
-        QPushButton:hover {
-            background-color: #222222;
-        }
-        QPushButton:checked {
-            background-color: #303030;
-            border-color: #aaaaaa;
-        }
-        QPushButton:disabled {
-            color: #888888;
-        }
-    """)
+    # 将当前应用对象传给样式函数，统一设置 Qt 控件的外观。
+    apply_app_style(app)
 
     BLL_JSON_InitDevices(str(CONFIG_PATH))
     snapshot = BLL_GetDevicesSnapshot()
