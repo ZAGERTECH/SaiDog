@@ -128,6 +128,9 @@ def BLL_JSON_InitDevices(json_path):
 
     # 在锁外读取并校验文件，成功后再持写锁一次性替换设备列表。
     devices = BLL_JSON_LoadDevices(json_path)
+    # 配置文件中至少应当包含一个设备，避免空配置覆盖原有设备列表。
+    if not devices:
+        raise ValueError("配置文件中的 devices 数组不能为空")
     global _DEVICES
     with _RWLOCK_DEVICE.gen_wlock():
         _DEVICES = devices
@@ -306,6 +309,11 @@ def BLL_CSV_Stop():
     _CSV_STOP_EVENT.set()
     if _CSV_THREAD is not None and _CSV_THREAD.is_alive():
         _CSV_THREAD.join(timeout=3)
+        # 新增：等待结束后，再次检查 CSV 线程是否仍然存活。
+        if _CSV_THREAD.is_alive():
+            # 新增：线程未退出时抛出异常，保留线程和文件相关引用。
+            raise RuntimeError("CSV 存储线程退出超时")
+
     _CSV_THREAD = None
     _CSV_FILE = None
     _CSV_WRITER = None
@@ -371,6 +379,10 @@ def BLL_Watchdog_Stop():
     _WATCHDOG_STOP_EVENT.set()
     if _WATCHDOG_THREAD is not None and _WATCHDOG_THREAD.is_alive():
         _WATCHDOG_THREAD.join(timeout=3)
+        # 新增：等待结束后，再次确认线程是否已经退出。
+        if _WATCHDOG_THREAD.is_alive():
+            # 新增：退出超时时抛出异常，保留线程引用。
+            raise RuntimeError("看门狗线程退出超时")
     _WATCHDOG_THREAD = None
 
 
