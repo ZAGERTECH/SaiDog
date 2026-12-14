@@ -3,6 +3,8 @@
 # PySide6 提供控件、布局和事件机制，Matplotlib 通过 Qt 画布嵌入窗口。
 # 项目模块中，HAL 提供采集异常，BLL 管理设备快照、采集启停、CSV 存储和温度报警。
 from math import isfinite  # 判断读数是否是有效数字，0 也属于有效读数。
+import sys                     # 用来判断当前是源码运行，还是打包后的 EXE 运行。
+from subprocess import Popen    # 启动外部编辑器，并取得它的进程对象。
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
@@ -50,7 +52,23 @@ from BLL_datahub_v import (
     BLL_StopIRCam,
 )
 
+# ── 程序运行目录及配置文件路径 ──────────────────────────
+# 判断当前程序是否已经通过 PyInstaller 打包成 EXE。
+if getattr(sys, "frozen", False):
+    # 打包运行时，获取主程序 EXE 所在的文件夹。
+    APP_DIR = Path(sys.executable).resolve().parent
 
+else:
+    # 源码运行时，获取 UI_main.py 所在的文件夹。
+    APP_DIR = Path(__file__).resolve().parent
+
+# 配置文件路径，供 BLL 初始化、配置编辑器和窗口重置共同使用。
+CONFIG_PATH = APP_DIR / "signals_config.json"
+
+# 配置编辑器的可执行文件路径。
+EDITOR_PATH = APP_DIR / "SignalConfigEditor.exe"
+
+# ── UI 主窗口 ─────────────────────────────────────────
 class UI_MainWindow(QMainWindow):
     # 后台启停结果交给 UI 主线程。
     # 参数依次为按钮、设备名、勾选状态、下一次操作的文字和异常。
@@ -59,7 +77,7 @@ class UI_MainWindow(QMainWindow):
     # 热像仪通过此信号将 OpenCV 图像帧交给界面。
     ircam_frame_ready = Signal(object)
 
-    # ── 主窗口与区域布局 ──────────────────────────────────
+    # ── 区域布局 ──────────────────────────────────
 
     def __init__(self, snapshot):
         """按顶部按钮栏、中部卡片区、底部详情区的顺序组装窗口。"""
@@ -84,6 +102,7 @@ class UI_MainWindow(QMainWindow):
         main_layout.addWidget(self.status())
         self.setCentralWidget(central)
         self.button_thread = None
+        self.config_editor_process = None  # 主窗口刚打开时，尚未启动编辑器。
         # 启停结果和热像帧都通过 Qt 排队连接交给主线程。
         self.button_result_signal.connect(
             self.update_button_after_operation,
@@ -114,6 +133,11 @@ class UI_MainWindow(QMainWindow):
         self.bind_button_click(self.ut3200_button, "UT3200", BLL_StartUT3200, BLL_StopUT3200)
 
         self.csv_button = QPushButton()
+        self.json_button = QPushButton("配置文件")
+        self.json_button.clicked.connect(self.open_config_editor)
+
+        self.reset_button = QPushButton("重置窗口")
+
         self.bind_button_click(
             self.csv_button,
             "CSV",
@@ -135,9 +159,32 @@ class UI_MainWindow(QMainWindow):
         button_row.addWidget(self.udp_button)
         button_row.addWidget(self.ut3200_button)
         button_row.addWidget(self.IRCam_button)
+        button_row.addWidget(self.json_button)
+        button_row.addWidget(self.reset_button)
         button_row.addStretch(1)
         button_row.addWidget(self.csv_button)
         return button_row
+
+    def config_editor_is_open(self):
+        process = self.config_editor_process
+        return process is not None and process.poll() is None
+
+    @Slot()
+    def open_config_editor(self):
+        if self.config_editor_is_open():
+            QMessageBox.information(self,"配置文件","配置编辑器已打开")
+            return
+        try:
+            # 列表第一项是启动哪个 EXE，第二项是让它打开哪个 JSON。
+            # cwd 指定编辑器的工作目录。Popen 启动后便返回，界面可以继续响应。
+            self.config_editor_process = Popen(
+                [str(EDITOR_PATH), str(CONFIG_PATH)],
+                cwd=str(APP_DIR),
+            )
+        except OSError as error:
+            # 文件找不到或 Windows 无法启动时，在监控台显示原因。
+            QMessageBox.warning(self, "配置编辑器启动失败", str(error))
+
 
     def _build_card_scroll(self, snapshot):
         """把实时监控卡片装进滚动区，统一设置滚动和尺寸。"""
@@ -729,8 +776,8 @@ def main():
             color: #888888;
         }
     """)
-    config_path = Path(__file__).with_name("signals_config.json")
-    BLL_JSON_InitDevices(str(config_path))
+
+    BLL_JSON_InitDevices(str(CONFIG_PATH))
     snapshot = BLL_GetDevicesSnapshot()
 
     window = UI_MainWindow(snapshot)
